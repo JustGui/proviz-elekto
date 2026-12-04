@@ -59,6 +59,12 @@ struct Args {
     #[arg(long, env = "PROVIZ_REQUESTY_SYNC_SECS", default_value = "3600")]
     requesty_sync_secs: u64,
 
+    /// Seconds between automatic OVHcloud AI Endpoints catalog syncs (public `/models`, no key
+    /// needed). Same behavior as PROVIZ_OPENROUTER_SYNC_SECS, for the ovh provider; curated
+    /// fields of models already in `providers/ovh/models.json` are kept.
+    #[arg(long, env = "PROVIZ_OVH_SYNC_SECS", default_value = "3600")]
+    ovh_sync_secs: u64,
+
     /// Seconds between automatic Nous Portal catalog syncs. Same behavior as
     /// PROVIZ_OPENROUTER_SYNC_SECS, for the nousportal provider. No-op if
     /// providers/nousportal/brand.json is missing.
@@ -222,6 +228,66 @@ fn spawn_requesty_sync_task(selector: Arc<Selector>, providers_dir: String, inte
                     );
                 }
                 Err(e) => error!("requesty sync failed: {e}"),
+            }
+
+            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+        }
+    });
+}
+
+/// Periodically fetches OVHcloud's live catalog and upserts it (see
+/// `proviz_elekto_core::ovh_sync`) — same rationale as `spawn_openrouter_sync_task`.
+/// No-op if the provider hasn't been onboarded (`providers/ovh/brand.json` missing).
+fn spawn_ovh_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
+    let brand_file = std::path::Path::new(&providers_dir)
+        .join("ovh")
+        .join("brand.json");
+    if !brand_file.exists() {
+        info!("ovh not onboarded (no providers/ovh/brand.json) — skipping auto-sync");
+        return;
+    }
+
+    tokio::spawn(async move {
+        loop {
+            let sel = selector.clone();
+            let dir = providers_dir.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let storage = sel.storage();
+                let outcome = proviz_elekto_core::ovh_sync::sync(
+                    storage.as_ref(),
+                    &dir,
+                    proviz_elekto_core::ovh_sync::DEFAULT_BASE_URL,
+                );
+                if let Ok(ref summary) = outcome {
+                    if !summary.skipped_suspicious {
+                        if let Err(e) = sel.reload() {
+                            error!("ovh sync: catalog reload failed: {e}");
+                        }
+                    }
+                }
+                outcome
+            })
+            .await
+            .expect("ovh sync task panicked");
+
+            match result {
+                Ok(summary) if summary.skipped_suspicious => {
+                    warn!(
+                        fetched = summary.fetched,
+                        "ovh sync skipped: suspiciously few models returned"
+                    );
+                }
+                Ok(summary) => {
+                    info!(
+                        fetched = summary.fetched,
+                        brands_added = summary.brands_added,
+                        models_added = summary.models_added,
+                        models_updated = summary.models_updated,
+                        models_disabled = summary.models_disabled,
+                        "ovh catalog synced"
+                    );
+                }
+                Err(e) => error!("ovh sync failed: {e}"),
             }
 
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
@@ -573,6 +639,8 @@ async fn main() {
         providers_dir.clone(),
         args.requesty_sync_secs,
     );
+
+    spawn_ovh_sync_task(selector.clone(), providers_dir.clone(), args.ovh_sync_secs);
 
     spawn_nousportal_sync_task(
         selector.clone(),
