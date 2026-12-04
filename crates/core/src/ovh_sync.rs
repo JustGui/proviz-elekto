@@ -105,7 +105,11 @@ fn merge(existing: &[Value], fetched: &[OvhModel], synced_at: chrono::DateTime<U
         }
         let mut e = existing
             .iter()
-            .find(|e| e["slug"].as_str().is_some_and(|s| s.to_ascii_lowercase() == key))
+            .find(|e| {
+                e["slug"]
+                    .as_str()
+                    .is_some_and(|s| s.to_ascii_lowercase() == key)
+            })
             .cloned()
             .unwrap_or_else(|| new_entry(m));
         let pricing = m.pricing.as_ref();
@@ -149,18 +153,33 @@ pub fn sync(
 ) -> Result<OvhSyncSummary, String> {
     let fetched = fetch(base_url)?;
     if fetched.len() < MIN_SANE_MODEL_COUNT {
-        tracing::warn!(fetched = fetched.len(), min = MIN_SANE_MODEL_COUNT, "ovh sync: suspiciously few models returned, skipping upsert");
-        return Ok(OvhSyncSummary { fetched: fetched.len(), brands_added: 0, models_added: 0, models_updated: 0, models_disabled: 0, skipped_suspicious: true });
+        tracing::warn!(
+            fetched = fetched.len(),
+            min = MIN_SANE_MODEL_COUNT,
+            "ovh sync: suspiciously few models returned, skipping upsert"
+        );
+        return Ok(OvhSyncSummary {
+            fetched: fetched.len(),
+            brands_added: 0,
+            models_added: 0,
+            models_updated: 0,
+            models_disabled: 0,
+            skipped_suspicious: true,
+        });
     }
 
-    let models_path = std::path::Path::new(providers_dir).join("ovh").join("models.json");
+    let models_path = std::path::Path::new(providers_dir)
+        .join("ovh")
+        .join("models.json");
     let existing: Vec<Value> = std::fs::read_to_string(&models_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let entries = merge(&existing, &fetched, Utc::now());
-    let body = serde_json::to_string_pretty(&entries).map_err(|e| format!("failed to serialize models.json: {e}"))?;
-    std::fs::write(&models_path, body).map_err(|e| format!("failed to write {}: {e}", models_path.display()))?;
+    let body = serde_json::to_string_pretty(&entries)
+        .map_err(|e| format!("failed to serialize models.json: {e}"))?;
+    std::fs::write(&models_path, body)
+        .map_err(|e| format!("failed to write {}: {e}", models_path.display()))?;
 
     let summary = load_from_dir(storage, providers_dir, true, true).map_err(|e| e.to_string())?;
     Ok(OvhSyncSummary {
@@ -183,10 +202,14 @@ mod tests {
 
     #[test]
     fn keeps_curated_fields_and_refreshes_prices() {
-        let existing = vec![json!({"slug": "gpt-oss-20b", "category": "text", "canonical_model": "openai/gpt-oss-20b",
-            "reasoning_effort_value": "low", "price_input_per_1m": 9.0, "price_output_per_1m": 9.0})];
-        let fetched = vec![model(json!({"id": "GPT-OSS-20B", "context_length": 131072, "max_completion_tokens": 65536,
-            "pricing": {"prompt": "0.00000005", "completion": "0.00000018"}}))];
+        let existing = vec![
+            json!({"slug": "gpt-oss-20b", "category": "text", "canonical_model": "openai/gpt-oss-20b",
+            "reasoning_effort_value": "low", "price_input_per_1m": 9.0, "price_output_per_1m": 9.0}),
+        ];
+        let fetched = vec![model(
+            json!({"id": "GPT-OSS-20B", "context_length": 131072, "max_completion_tokens": 65536,
+            "pricing": {"prompt": "0.00000005", "completion": "0.00000018"}}),
+        )];
         let out = merge(&existing, &fetched, Utc::now());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["slug"], "gpt-oss-20b");
@@ -201,17 +224,31 @@ mod tests {
     fn new_models_get_a_category_from_their_shape_and_vanished_ones_go() {
         let existing = vec![json!({"slug": "retired-model", "category": "text"})];
         let fetched = vec![
-            model(json!({"id": "laguna-xs-2.1", "context_length": 131072, "max_completion_tokens": 65536, "pricing": {"prompt": "0.00000006", "completion": "0.00000012"}})),
-            model(json!({"id": "bge-m3", "context_length": 8192, "max_completion_tokens": 0, "pricing": {"prompt": "0.00000001", "completion": "0"}})),
-            model(json!({"id": "whisper-large-v3", "context_length": 0, "max_completion_tokens": 0, "pricing": {"prompt": "0", "completion": "0"}})),
-            model(json!({"id": "Olala-v1.0-translate", "context_length": 8192, "max_completion_tokens": 8192, "pricing": {"prompt": "0", "completion": "0"}})),
+            model(
+                json!({"id": "laguna-xs-2.1", "context_length": 131072, "max_completion_tokens": 65536, "pricing": {"prompt": "0.00000006", "completion": "0.00000012"}}),
+            ),
+            model(
+                json!({"id": "bge-m3", "context_length": 8192, "max_completion_tokens": 0, "pricing": {"prompt": "0.00000001", "completion": "0"}}),
+            ),
+            model(
+                json!({"id": "whisper-large-v3", "context_length": 0, "max_completion_tokens": 0, "pricing": {"prompt": "0", "completion": "0"}}),
+            ),
+            model(
+                json!({"id": "Olala-v1.0-translate", "context_length": 8192, "max_completion_tokens": 8192, "pricing": {"prompt": "0", "completion": "0"}}),
+            ),
         ];
         let out = merge(&existing, &fetched, Utc::now());
         let cat = |s: &str| out.iter().find(|e| e["slug"] == s).unwrap()["category"].clone();
         assert_eq!(cat("laguna-xs-2.1"), "text");
         assert_eq!(cat("bge-m3"), "embedding");
         assert_eq!(cat("whisper-large-v3"), "audio");
-        assert_eq!(out.iter().find(|e| e["slug"] == "Olala-v1.0-translate").unwrap()["price_input_per_1m"].as_f64(), Some(0.0));
+        assert_eq!(
+            out.iter()
+                .find(|e| e["slug"] == "Olala-v1.0-translate")
+                .unwrap()["price_input_per_1m"]
+                .as_f64(),
+            Some(0.0)
+        );
         assert!(out.iter().all(|e| e["slug"] != "retired-model"));
     }
 }
@@ -223,6 +260,10 @@ mod live_tests {
     #[ignore]
     fn ovh_live_models_endpoint_answers() {
         let models = super::fetch(super::DEFAULT_BASE_URL).expect("fetch");
-        assert!(models.len() >= super::MIN_SANE_MODEL_COUNT, "got {} models", models.len());
+        assert!(
+            models.len() >= super::MIN_SANE_MODEL_COUNT,
+            "got {} models",
+            models.len()
+        );
     }
 }
