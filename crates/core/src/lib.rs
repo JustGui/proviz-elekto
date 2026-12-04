@@ -9,6 +9,7 @@ pub mod nousportal_sync;
 pub mod openrouter_sync;
 pub mod orcarouter_sync;
 pub mod rate_state;
+pub mod ovh_sync;
 pub mod requesty_sync;
 pub mod selector;
 pub mod storage;
