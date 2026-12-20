@@ -33,6 +33,7 @@ In all cases, the server prints `PROVIZ_PORT=<n>` to stdout immediately after bi
 | `OPENROUTER_API_KEY` | — | Read by your application at call time to authenticate OpenRouter requests, same as any other provider's `api_key_env` |
 | `PROVIZ_REQUESTY_SYNC_SECS` | `3600` | Same as `PROVIZ_OPENROUTER_SYNC_SECS`, for the Requesty provider |
 | `PROVIZ_OVH_SYNC_SECS` | `3600` | Same, for OVHcloud AI Endpoints (public `/models`, no key). Merges into `providers/ovh/models.json`: curated fields are kept, prices and limits refreshed, new models added, vanished ones disabled |
+| `PROVIZ_MISTRAL_SYNC_SECS` | `3600` | Same, for Mistral (needs `MISTRAL_API_KEY`). New chat and embedding models are added once Requesty's mirror gives them a price. Curated fields are kept and nothing is removed. See [Providers](catalog-setup.md#mistral-merged-new-models-added-automatically) |
 | `REQUESTY_API_KEY` | — | Authenticates Requesty requests |
 
 ## Docker

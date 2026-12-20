@@ -120,6 +120,20 @@ enum ProvidersCmd {
         #[arg(long, default_value = proviz_elekto_core::cloudflare_sync::DEFAULT_BASE_URL)]
         base_url: String,
     },
+    /// Add Mistral's new chat/embedding models to providers/mistral/models.json (prices from
+    /// Requesty's mirror; an unpriced model waits) and upsert the mistral provider unless
+    /// --dry-run. proviz-server runs it hourly when MISTRAL_API_KEY is set.
+    SyncMistral {
+        #[arg(long, default_value = "./providers")]
+        dir: String,
+        /// Print the merged models.json to stdout without writing to disk or the DB
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = proviz_elekto_core::mistral_sync::DEFAULT_BASE_URL)]
+        base_url: String,
+        #[arg(long, default_value = proviz_elekto_core::mistral_sync::PRICE_SOURCE_URL)]
+        price_url: String,
+    },
     /// Load all providers from a directory (each subdir = one provider)
     Load {
         /// Root directory containing provider subdirectories
@@ -1348,6 +1362,43 @@ fn main() {
                             eprintln!("orcarouter sync failed: {e}");
                             std::process::exit(1);
                         }
+                    }
+                }
+            }
+            ProvidersCmd::SyncMistral {
+                dir,
+                dry_run,
+                base_url,
+                price_url,
+            } => {
+                use proviz_elekto_core::mistral_sync;
+                let outcome = if dry_run {
+                    mistral_sync::preview(&dir, &base_url, &price_url).map(|(entries, s)| {
+                        println!("{}", serde_json::to_string_pretty(&entries).unwrap());
+                        s
+                    })
+                } else {
+                    mistral_sync::sync(storage.as_ref(), &dir, &base_url, &price_url)
+                };
+                match outcome {
+                    Ok(s) if s.skipped_suspicious => {
+                        eprintln!(
+                            "mistral sync: only {} models returned, nothing written",
+                            s.fetched
+                        );
+                        std::process::exit(1);
+                    }
+                    Ok(s) => eprintln!(
+                        "mistral sync{}: {} fetched, {} added, {} updated, awaiting a price: {:?}",
+                        if dry_run { " (dry run)" } else { "" },
+                        s.fetched,
+                        s.models_added,
+                        s.models_updated,
+                        s.awaiting_price
+                    ),
+                    Err(e) => {
+                        eprintln!("mistral sync failed: {e}");
+                        std::process::exit(1);
                     }
                 }
             }
