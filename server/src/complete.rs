@@ -507,7 +507,7 @@ async fn run_complete_inner(
             }
         };
 
-        let payload = if native_decision {
+        let mut payload = if native_decision {
             match systemone::payload(&req, &candidate.model_slug) {
                 Ok(p) => systemone::wire_payload(&candidate.brand_slug, p),
                 Err(e) => {
@@ -548,7 +548,10 @@ async fn run_complete_inner(
         );
 
         let call_started = Instant::now();
-        match call_provider(
+        if refuses_sampling(candidate.model_id) {
+            strip_sampling(&mut payload);
+        }
+        let mut result = call_provider(
             &state.http,
             &url,
             &api_key,
@@ -556,8 +559,26 @@ async fn run_complete_inner(
             timeout,
             &candidate.brand_slug,
         )
-        .await
-        {
+        .await;
+        if matches!(&result, Err(e) if e.sampling_refused) && strip_sampling(&mut payload) {
+            if let Ok(mut set) = SAMPLING_REFUSED.lock() {
+                set.insert(candidate.model_id);
+            }
+            debug!(
+                model = %candidate.model_slug,
+                "complete: provider fixes sampling for this model, retrying without it"
+            );
+            result = call_provider(
+                &state.http,
+                &url,
+                &api_key,
+                &payload,
+                timeout,
+                &candidate.brand_slug,
+            )
+            .await;
+        }
+        match result {
             Ok(parsed) => {
                 let response_time_ms = Some(call_started.elapsed().as_millis() as u32);
                 reservation.candidate.take();
@@ -632,6 +653,7 @@ async fn run_complete_inner(
                 retry_after_ms,
                 quota_scope_brand,
                 reason,
+                ..
             }) => {
                 warn!(
                     model = %candidate.model_slug,
@@ -846,6 +868,26 @@ struct ProviderError {
     message: String,
     is_rate_limit: bool,
     reason: FailureReason,
+    /// The provider refused this model's temperature/top_p (see `failure::refuses_sampling`).
+    sampling_refused: bool,
+}
+
+/// Models whose provider refused temperature/top_p, learned at run time so new models need no
+/// catalog flag; from then on the gateway leaves those settings out for them.
+static SAMPLING_REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Uuid>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn refuses_sampling(model_id: Uuid) -> bool {
+    SAMPLING_REFUSED.lock().is_ok_and(|s| s.contains(&model_id))
+}
+
+/// Drops temperature and top_p; true when there was something to drop.
+fn strip_sampling(payload: &mut Value) -> bool {
+    payload.as_object_mut().is_some_and(|o| {
+        let t = o.remove("temperature").is_some();
+        let p = o.remove("top_p").is_some();
+        t || p
+    })
 }
 
 async fn call_provider(
@@ -879,6 +921,7 @@ async fn call_provider(
             is_rate_limit: false,
             message: format!("{brand_slug} request failed ({reason})"),
             reason,
+            sampling_refused: false,
         }
     })?;
 
@@ -923,6 +966,7 @@ async fn call_provider(
             is_rate_limit,
             message: failure::describe_http(brand_slug, status.as_u16(), reason, code.as_deref()),
             reason,
+            sampling_refused: failure::refuses_sampling(status.as_u16(), &body),
         });
     }
 
@@ -932,6 +976,7 @@ async fn call_provider(
         is_rate_limit: false,
         message: format!("{brand_slug} invalid JSON response: {}", e.without_url()),
         reason: FailureReason::InvalidResponse,
+        sampling_refused: false,
     })?;
 
     if proviz_elekto_core::decision_models::uses_systemone(
@@ -1423,6 +1468,20 @@ fn content_text(content: &Value) -> String {
             .filter_map(|c| c["text"].as_str().or_else(|| c.as_str()))
             .collect(),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::strip_sampling;
+    use serde_json::json;
+
+    #[test]
+    fn strips_temperature_and_top_p_only() {
+        let mut p = json!({"model": "m", "temperature": 0.0, "top_p": 1, "max_tokens": 5});
+        assert!(strip_sampling(&mut p));
+        assert_eq!(p, json!({"model": "m", "max_tokens": 5}));
+        assert!(!strip_sampling(&mut p));
     }
 }
 

@@ -67,6 +67,7 @@ fn error(message: &str) -> ProviderError {
         message: message.into(),
         is_rate_limit: false,
         reason: super::FailureReason::InvalidResponse,
+        sampling_refused: false,
     }
 }
 
