@@ -145,6 +145,8 @@ macro_rules! sync_run {
     };
 }
 
+static SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Runs `run` at startup then every `interval_secs`, off the async runtime, and reloads the
 /// selector after every run that wrote something. Live catalogs (aggregators, OVH, Mistral, …)
 /// change prices and models far more often than the hand-curated providers. No-op unless
@@ -175,6 +177,9 @@ fn spawn_catalog_sync<F>(
             let dir = providers_dir.clone();
             let run = run.clone();
             let result = tokio::task::spawn_blocking(move || {
+                // One sync at a time: most reload every provider, and two concurrent reloads
+                // insert the same new model twice (unique-key violation, whole sync lost).
+                let _one_at_a_time = SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 let outcome = run(sel.storage().as_ref(), &dir)?;
                 if !outcome.skipped {
                     sel.reload()
