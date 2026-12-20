@@ -179,6 +179,19 @@ proviz providers sync-requesty             # generate providers/requesty/models.
 
 `proviz-server` syncs it automatically thereafter (`PROVIZ_REQUESTY_SYNC_SECS`, default 3600s). Set `REQUESTY_API_KEY` for the models it selects to be callable. One difference from OpenRouter: Requesty's `/models` response has no HuggingFace-style identity field, so `canonical_model` auto-fill isn't available for Requesty entries — add it by hand per-entry if you want a Requesty model to share a `model_catalog.json` entry with another brand (note this only survives until the next auto-sync overwrites the file, same caveat as any hand-edit to an auto-generated `models.json`). Requesty does report per-model `data_used_for_training`/`data_retention`, which OpenRouter doesn't report at all — see [Not training on your data](#not-training-on-your-data-require_no_training) below.
 
+#### Mistral (merged, new models added automatically)
+
+`providers/mistral/models.json` stays hand-curated, but new Mistral models no longer need a hand edit. With `MISTRAL_API_KEY` set, `proviz-server` reads Mistral's own `GET /v1/models` at startup and every `PROVIZ_MISTRAL_SYNC_SECS` (default 3600s), and merges it into the file:
+
+- A new chat or embedding model is added once, under its dated id rather than a `-latest` alias, with capability flags, context length and the lowest reasoning effort Mistral offers. Mistral's list has no prices, so the price comes from Requesty's dated `mistral/<id>` entry, which mirrors Mistral's list price. Requesty's `-latest` entries are marked up and are never used. A model with no price yet is not added: it waits for a later run, so no call is ever left unpriced.
+- An existing entry keeps every hand-set field. Only its context length is refreshed (text, code and embedding entries), and a price is filled in when it has none.
+- Nothing is removed. Mistral's list leaves out models it still serves, so retiring a model stays a hand edit.
+
+```bash
+proviz providers sync-mistral --dry-run   # print the merged file and what would change
+proviz providers sync-mistral             # write it and upsert the mistral provider
+```
+
 #### Shared model catalog (`providers/model_catalog.json`)
 
 The same model is often hosted by more than one brand (e.g. a model available directly via groq/ovh *and* re-listed by OpenRouter). Rather than re-entering `quality_score`/`category`/context/capability flags per brand, define them once in `providers/model_catalog.json` under a `canonical_key` (convention: the model's HuggingFace `org/model` id), then reference it from any brand's model entry with `"canonical_model": "<canonical_key>"`. Fields the entry itself omits are filled in from the catalog; anything the entry does set always wins.

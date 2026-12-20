@@ -132,6 +132,28 @@ pub fn classify_http(brand: &str, status: u16, body: &str) -> FailureReason {
     }
 }
 
+/// The provider refused the request's sampling settings for this model: reasoning models whose
+/// temperature/top_p are fixed (Mistral 5: "temperature is controlled by reasoning_effort for
+/// this model; omit it or use 1.0", OpenAI's reasoning models: "Unsupported value:
+/// 'temperature'"). The caller then retries the same model without them.
+pub fn refuses_sampling(status: u16, body: &str) -> bool {
+    if !matches!(status, 400 | 422) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    ["temperature", "top_p"].iter().any(|p| lower.contains(p))
+        && [
+            "controlled by",
+            "unsupported value",
+            "unsupported parameter",
+            "not supported",
+            "does not support",
+            "only the default",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+}
+
 /// A short provider error code from a JSON error body, safe to surface: OpenAI-style
 /// `error.code` / `error.type`, Cloudflare-style `errors[0].code`, or a top-level `code`.
 /// Only plain tokens (`[A-Za-z0-9_.-]`, at most 48 chars) or integers qualify, so free text
@@ -277,5 +299,18 @@ mod tests {
             "openrouter HTTP 400 (bad_request, code invalid_request)"
         );
         assert!(!line.contains("SECRET"));
+    }
+
+    #[test]
+    fn sampling_refusals_are_recognised() {
+        let mistral = r#"{"object":"error","message":"temperature is controlled by reasoning_effort for this model; omit it or use 1.0.","code":"3051"}"#;
+        assert!(super::refuses_sampling(400, mistral));
+        let openai = r#"{"error":{"message":"Unsupported value: 'temperature' does not support 0 with this model.","param":"temperature"}}"#;
+        assert!(super::refuses_sampling(400, openai));
+        assert!(!super::refuses_sampling(
+            400,
+            r#"{"message":"seed: Extra inputs are not permitted"}"#
+        ));
+        assert!(!super::refuses_sampling(429, mistral));
     }
 }

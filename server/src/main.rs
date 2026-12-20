@@ -65,6 +65,12 @@ struct Args {
     #[arg(long, env = "PROVIZ_OVH_SYNC_SECS", default_value = "3600")]
     ovh_sync_secs: u64,
 
+    /// Seconds between automatic Mistral catalog syncs (needs MISTRAL_API_KEY): new chat and
+    /// embedding models are added once Requesty's mirror gives them a price; curated fields kept,
+    /// nothing removed.
+    #[arg(long, env = "PROVIZ_MISTRAL_SYNC_SECS", default_value = "3600")]
+    mistral_sync_secs: u64,
+
     /// Seconds between automatic Nous Portal catalog syncs. Same behavior as
     /// PROVIZ_OPENROUTER_SYNC_SECS, for the nousportal provider. No-op if
     /// providers/nousportal/brand.json is missing.
@@ -98,11 +104,6 @@ struct Args {
     fx_base_url: String,
 }
 
-/// Periodically fetches OpenRouter's live catalog and upserts it (see
-/// `proviz_elekto_core::openrouter_sync`) — OpenRouter's ~400+ model catalog and pricing change
-/// far more often than the other, hand-curated providers, so this is the one provider whose
-/// catalog can't just be edited by hand. No-op if the provider hasn't been onboarded
-/// (`providers/openrouter/brand.json` missing) — e.g. deployments that don't use OpenRouter.
 /// Hourly: drop `pz_call_usage` rows past their retention (callers reconcile within minutes).
 fn spawn_call_usage_purge(selector: Arc<Selector>) {
     tokio::spawn(async move {
@@ -118,416 +119,217 @@ fn spawn_call_usage_purge(selector: Arc<Selector>) {
     });
 }
 
-fn spawn_openrouter_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    let brand_file = std::path::Path::new(&providers_dir)
-        .join("openrouter")
-        .join("brand.json");
-    if !brand_file.exists() {
-        info!("openrouter not onboarded (no providers/openrouter/brand.json) — skipping auto-sync");
-        return;
-    }
-
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::openrouter_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::openrouter_sync::DEFAULT_BASE_URL,
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("openrouter sync: catalog reload failed: {e}");
-                        }
-                    }
-                }
-                outcome
-            })
-            .await
-            .expect("openrouter sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "openrouter sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        "openrouter catalog synced"
-                    );
-                }
-                Err(e) => error!("openrouter sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    });
+/// What one run of a provider's catalog sync reports to the periodic loop.
+#[derive(Default)]
+struct SyncRun {
+    fetched: usize,
+    added: usize,
+    updated: usize,
+    disabled: usize,
+    /// The fetch looked truncated and nothing was written: no reload.
+    skipped: bool,
+    /// Provider-specific detail for the log line (pages scraped, models awaiting a price).
+    detail: String,
 }
 
-/// Periodically fetches Requesty's live catalog and upserts it (see
-/// `proviz_elekto_core::requesty_sync`) — same rationale as `spawn_openrouter_sync_task`.
-/// No-op if the provider hasn't been onboarded (`providers/requesty/brand.json` missing).
-fn spawn_requesty_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    let brand_file = std::path::Path::new(&providers_dir)
-        .join("requesty")
-        .join("brand.json");
-    if !brand_file.exists() {
-        info!("requesty not onboarded (no providers/requesty/brand.json) — skipping auto-sync");
-        return;
-    }
-
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::requesty_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::requesty_sync::DEFAULT_BASE_URL,
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("requesty sync: catalog reload failed: {e}");
-                        }
-                    }
-                }
-                outcome
-            })
-            .await
-            .expect("requesty sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "requesty sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        "requesty catalog synced"
-                    );
-                }
-                Err(e) => error!("requesty sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+macro_rules! sync_run {
+    ($s:expr, $detail:expr) => {
+        SyncRun {
+            fetched: $s.fetched,
+            added: $s.models_added,
+            updated: $s.models_updated,
+            disabled: $s.models_disabled,
+            skipped: $s.skipped_suspicious,
+            detail: $detail,
         }
-    });
+    };
 }
 
-/// Periodically fetches OVHcloud's live catalog and upserts it (see
-/// `proviz_elekto_core::ovh_sync`) — same rationale as `spawn_openrouter_sync_task`.
-/// No-op if the provider hasn't been onboarded (`providers/ovh/brand.json` missing).
-fn spawn_ovh_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
+static SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs `run` at startup then every `interval_secs`, off the async runtime, and reloads the
+/// selector after every run that wrote something. Live catalogs (aggregators, OVH, Mistral, …)
+/// change prices and models far more often than the hand-curated providers. No-op unless
+/// `providers/{provider}/brand.json` exists, i.e. the deployment uses that provider.
+fn spawn_catalog_sync<F>(
+    selector: Arc<Selector>,
+    providers_dir: String,
+    provider: &'static str,
+    interval_secs: u64,
+    run: F,
+) where
+    F: Fn(&dyn CatalogStorage, &str) -> Result<SyncRun, String> + Send + Sync + 'static,
+{
     let brand_file = std::path::Path::new(&providers_dir)
-        .join("ovh")
+        .join(provider)
         .join("brand.json");
     if !brand_file.exists() {
-        info!("ovh not onboarded (no providers/ovh/brand.json) — skipping auto-sync");
+        info!(
+            provider,
+            "provider not onboarded (no brand.json) — skipping auto-sync"
+        );
         return;
     }
-
+    let run = Arc::new(run);
     tokio::spawn(async move {
         loop {
             let sel = selector.clone();
             let dir = providers_dir.clone();
+            let run = run.clone();
             let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::ovh_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::ovh_sync::DEFAULT_BASE_URL,
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("ovh sync: catalog reload failed: {e}");
-                        }
-                    }
+                // One sync at a time: most reload every provider, and two concurrent reloads
+                // insert the same new model twice (unique-key violation, whole sync lost).
+                let _one_at_a_time = SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let outcome = run(sel.storage().as_ref(), &dir)?;
+                if !outcome.skipped {
+                    sel.reload()
+                        .map_err(|e| format!("catalog reload failed: {e}"))?;
                 }
-                outcome
-            })
-            .await
-            .expect("ovh sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "ovh sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        "ovh catalog synced"
-                    );
-                }
-                Err(e) => error!("ovh sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    });
-}
-
-/// Spawns the background Nous Portal catalog sync (fetch + upsert + reload via
-/// `proviz_elekto_core::nousportal_sync`) — Nous Portal's API is an OpenRouter fork (same
-/// `/models` schema) aggregating 350+ models with pricing that drifts, plus a `pricing.input_cache_read`
-/// per-model cache-hit rate the sync maps into `Model.price_cached_input_per_1m`. Same rationale
-/// and shape as `spawn_openrouter_sync_task`. No-op if the provider hasn't been onboarded
-/// (`providers/nousportal/brand.json` missing).
-fn spawn_nousportal_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    let brand_file = std::path::Path::new(&providers_dir)
-        .join("nousportal")
-        .join("brand.json");
-    if !brand_file.exists() {
-        info!("nousportal not onboarded (no providers/nousportal/brand.json) — skipping auto-sync");
-        return;
-    }
-
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::nousportal_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::nousportal_sync::DEFAULT_BASE_URL,
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("nousportal sync: catalog reload failed: {e}");
-                        }
-                    }
-                }
-                outcome
-            })
-            .await
-            .expect("nousportal sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "nousportal sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        "nousportal catalog synced"
-                    );
-                }
-                Err(e) => error!("nousportal sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    });
-}
-
-/// Spawns the background OrcaRouter catalog sync (fetch + upsert + reload via
-/// `proviz_elekto_core::orcarouter_sync`). OrcaRouter's `/v1/models` is OpenRouter-shaped for the
-/// basics but omits capability flags and cache pricing — those are scraped once per newly-seen
-/// model from the SEO detail page (capped at `PROVIZ_ORCAROUTER_ENRICH_MAX` per run). Same
-/// spawn/interval shape as `spawn_openrouter_sync_task`. No-op if the provider hasn't been
-/// onboarded (`providers/orcarouter/brand.json` missing).
-fn spawn_orcarouter_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    let brand_file = std::path::Path::new(&providers_dir)
-        .join("orcarouter")
-        .join("brand.json");
-    if !brand_file.exists() {
-        info!("orcarouter not onboarded (no providers/orcarouter/brand.json) — skipping auto-sync");
-        return;
-    }
-
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::orcarouter_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::orcarouter_sync::DEFAULT_BASE_URL,
-                    proviz_elekto_core::orcarouter_sync::enrich_max_from_env(),
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("orcarouter sync: catalog reload failed: {e}");
-                        }
-                    }
-                }
-                outcome
-            })
-            .await
-            .expect("orcarouter sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "orcarouter sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        enriched = summary.enriched,
-                        "orcarouter catalog synced"
-                    );
-                }
-                Err(e) => error!("orcarouter sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    });
-}
-
-/// Spawns the background TokenHub catalog sync (fetch roster + scrape new models + upsert +
-/// reload via `proviz_elekto_core::tokenhub_sync`). TokenHub's `GET /v1/models` (auth'd with
-/// `TOKENHUB_API_KEY`) returns only model ids — pricing/context/capabilities are scraped once per
-/// newly-seen model from its server-rendered detail page (capped at `PROVIZ_TOKENHUB_ENRICH_MAX`
-/// per run). Known models are carried forward verbatim; a price refresh is a manual
-/// `proviz providers sync-tokenhub --refresh`. Same spawn/interval shape as
-/// `spawn_openrouter_sync_task`. No-op if the provider hasn't been onboarded
-/// (`providers/tokenhub/brand.json` missing).
-fn spawn_tokenhub_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    let brand_file = std::path::Path::new(&providers_dir)
-        .join("tokenhub")
-        .join("brand.json");
-    if !brand_file.exists() {
-        info!("tokenhub not onboarded (no providers/tokenhub/brand.json) — skipping auto-sync");
-        return;
-    }
-
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let storage = sel.storage();
-                let outcome = proviz_elekto_core::tokenhub_sync::sync(
-                    storage.as_ref(),
-                    &dir,
-                    proviz_elekto_core::tokenhub_sync::DEFAULT_BASE_URL,
-                    proviz_elekto_core::tokenhub_sync::enrich_max_from_env(),
-                    false,
-                );
-                if let Ok(ref summary) = outcome {
-                    if !summary.skipped_suspicious {
-                        if let Err(e) = sel.reload() {
-                            error!("tokenhub sync: catalog reload failed: {e}");
-                        }
-                    }
-                }
-                outcome
-            })
-            .await
-            .expect("tokenhub sync task panicked");
-
-            match result {
-                Ok(summary) if summary.skipped_suspicious => {
-                    warn!(
-                        fetched = summary.fetched,
-                        "tokenhub sync skipped: suspiciously few models returned"
-                    );
-                }
-                Ok(summary) => {
-                    info!(
-                        fetched = summary.fetched,
-                        brands_added = summary.brands_added,
-                        models_added = summary.models_added,
-                        models_updated = summary.models_updated,
-                        models_disabled = summary.models_disabled,
-                        enriched = summary.enriched,
-                        "tokenhub catalog synced"
-                    );
-                }
-                Err(e) => error!("tokenhub sync failed: {e}"),
-            }
-
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    });
-}
-
-fn spawn_cloudflare_sync_task(selector: Arc<Selector>, providers_dir: String, interval_secs: u64) {
-    if !std::path::Path::new(&providers_dir)
-        .join("cloudflare/brand.json")
-        .exists()
-        || proviz_elekto_core::env_expand::provider_env("CLOUDFLARE_API_KEY").is_err()
-        || proviz_elekto_core::env_expand::provider_env("CLOUDFLARE_ACCOUNT_ID").is_err()
-    {
-        return;
-    }
-    tokio::spawn(async move {
-        loop {
-            let sel = selector.clone();
-            let dir = providers_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let s = proviz_elekto_core::cloudflare_sync::sync(
-                    sel.storage().as_ref(),
-                    &dir,
-                    proviz_elekto_core::cloudflare_sync::DEFAULT_BASE_URL,
-                )?;
-                sel.reload().map_err(|e| e.to_string())?;
-                Ok::<_, String>(s)
+                Ok::<_, String>(outcome)
             })
             .await;
             match result {
-                Ok(Ok(s)) => info!(
-                    fetched = s.fetched,
-                    added = s.models_added,
-                    updated = s.models_updated,
-                    disabled = s.models_disabled,
-                    "cloudflare catalog synced"
+                Ok(Ok(r)) if r.skipped => warn!(
+                    provider,
+                    fetched = r.fetched,
+                    "catalog sync skipped: suspiciously few models returned"
                 ),
-                Ok(Err(e)) => error!("cloudflare sync failed: {e}"),
-                Err(_) => error!("cloudflare sync task panicked"),
+                Ok(Ok(r)) => info!(
+                    provider,
+                    fetched = r.fetched,
+                    models_added = r.added,
+                    models_updated = r.updated,
+                    models_disabled = r.disabled,
+                    detail = %r.detail,
+                    "catalog synced"
+                ),
+                Ok(Err(e)) => error!(provider, "catalog sync failed: {e}"),
+                Err(_) => error!(provider, "catalog sync task panicked"),
             }
             tokio::time::sleep(Duration::from_secs(interval_secs.max(1))).await;
         }
     });
+}
+
+/// Starts every provider's periodic catalog sync (see each `proviz_elekto_core::*_sync`).
+fn spawn_catalog_syncs(selector: &Arc<Selector>, providers_dir: &str, args: &Args) {
+    use proviz_elekto_core::{
+        cloudflare_sync, env_expand::provider_env, mistral_sync, nousportal_sync, openrouter_sync,
+        orcarouter_sync, ovh_sync, requesty_sync, tokenhub_sync,
+    };
+    let spawn = |provider,
+                 secs,
+                 run: Box<
+        dyn Fn(&dyn CatalogStorage, &str) -> Result<SyncRun, String> + Send + Sync,
+    >| {
+        spawn_catalog_sync(
+            selector.clone(),
+            providers_dir.to_string(),
+            provider,
+            secs,
+            run,
+        )
+    };
+
+    if provider_env("CLOUDFLARE_API_KEY").is_ok() && provider_env("CLOUDFLARE_ACCOUNT_ID").is_ok() {
+        spawn(
+            "cloudflare",
+            args.cloudflare_sync_secs,
+            Box::new(|st, dir| {
+                let s = cloudflare_sync::sync(st, dir, cloudflare_sync::DEFAULT_BASE_URL)?;
+                Ok(SyncRun {
+                    fetched: s.fetched,
+                    added: s.models_added,
+                    updated: s.models_updated,
+                    disabled: s.models_disabled,
+                    ..Default::default()
+                })
+            }),
+        );
+    }
+    spawn(
+        "openrouter",
+        args.openrouter_sync_secs,
+        Box::new(|st, dir| {
+            let s = openrouter_sync::sync(st, dir, openrouter_sync::DEFAULT_BASE_URL)?;
+            Ok(sync_run!(s, String::new()))
+        }),
+    );
+    spawn(
+        "requesty",
+        args.requesty_sync_secs,
+        Box::new(|st, dir| {
+            let s = requesty_sync::sync(st, dir, requesty_sync::DEFAULT_BASE_URL)?;
+            Ok(sync_run!(s, String::new()))
+        }),
+    );
+    spawn(
+        "ovh",
+        args.ovh_sync_secs,
+        Box::new(|st, dir| {
+            let s = ovh_sync::sync(st, dir, ovh_sync::DEFAULT_BASE_URL)?;
+            Ok(sync_run!(s, String::new()))
+        }),
+    );
+    if provider_env("MISTRAL_API_KEY").is_ok() {
+        spawn(
+            "mistral",
+            args.mistral_sync_secs,
+            Box::new(|st, dir| {
+                let s = mistral_sync::sync(
+                    st,
+                    dir,
+                    mistral_sync::DEFAULT_BASE_URL,
+                    mistral_sync::PRICE_SOURCE_URL,
+                )?;
+                Ok(SyncRun {
+                    fetched: s.fetched,
+                    added: s.models_added,
+                    updated: s.models_updated,
+                    skipped: s.skipped_suspicious,
+                    detail: format!("awaiting a price: {:?}", s.awaiting_price),
+                    ..Default::default()
+                })
+            }),
+        );
+    }
+    spawn(
+        "nousportal",
+        args.nousportal_sync_secs,
+        Box::new(|st, dir| {
+            let s = nousportal_sync::sync(st, dir, nousportal_sync::DEFAULT_BASE_URL)?;
+            Ok(sync_run!(s, String::new()))
+        }),
+    );
+    // OrcaRouter and TokenHub list only basics: capability flags, cache prices (and for TokenHub
+    // prices and context) are scraped once per newly-seen model, capped per run.
+    spawn(
+        "orcarouter",
+        args.orcarouter_sync_secs,
+        Box::new(|st, dir| {
+            let s = orcarouter_sync::sync(
+                st,
+                dir,
+                orcarouter_sync::DEFAULT_BASE_URL,
+                orcarouter_sync::enrich_max_from_env(),
+            )?;
+            Ok(sync_run!(s, format!("enriched {}", s.enriched)))
+        }),
+    );
+    spawn(
+        "tokenhub",
+        args.tokenhub_sync_secs,
+        Box::new(|st, dir| {
+            let s = tokenhub_sync::sync(
+                st,
+                dir,
+                tokenhub_sync::DEFAULT_BASE_URL,
+                tokenhub_sync::enrich_max_from_env(),
+                false,
+            )?;
+            Ok(sync_run!(s, format!("enriched {}", s.enriched)))
+        }),
+    );
 }
 
 #[tokio::main]
@@ -555,6 +357,7 @@ async fn main() {
         "postgres" | "postgresql" => {
             let url = args
                 .database_url
+                .clone()
                 .expect("PROVIZ_DATABASE_URL required for postgres storage");
             info!("using PostgreSQL storage");
             let pdir = providers_dir.clone();
@@ -622,43 +425,7 @@ async fn main() {
 
     spawn_call_usage_purge(selector.clone());
 
-    spawn_cloudflare_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.cloudflare_sync_secs,
-    );
-
-    spawn_openrouter_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.openrouter_sync_secs,
-    );
-
-    spawn_requesty_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.requesty_sync_secs,
-    );
-
-    spawn_ovh_sync_task(selector.clone(), providers_dir.clone(), args.ovh_sync_secs);
-
-    spawn_nousportal_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.nousportal_sync_secs,
-    );
-
-    spawn_orcarouter_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.orcarouter_sync_secs,
-    );
-
-    spawn_tokenhub_sync_task(
-        selector.clone(),
-        providers_dir.clone(),
-        args.tokenhub_sync_secs,
-    );
+    spawn_catalog_syncs(&selector, &providers_dir, &args);
 
     let state = Arc::new(AppState {
         selector,

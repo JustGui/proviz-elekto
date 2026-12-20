@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add new Mistral models automatically (`PROVIZ_MISTRAL_SYNC_SECS`, `proviz providers sync-mistral`). Models come from Mistral's `/v1/models` and prices from Requesty's mirror of Mistral's list price. An unpriced model waits, curated fields are kept and nothing is removed. Add `mistral-5-flash` and `mistral-5-nano`.
+- `/complete`: when a provider refuses a model's `temperature`/`top_p` (reasoning models whose sampling is fixed, such as Mistral 5), retry that model once without them and stop sending them for it.
+- Run every provider's periodic catalog sync through one server loop, one sync at a time: concurrent startup syncs each reloaded every provider and inserted the same new model twice, losing the whole sync (unique-key violation). Keep the key order of hand-written `models.json` files when a sync rewrites them.
 - Auto-sync the OVHcloud AI Endpoints catalog (`PROVIZ_OVH_SYNC_SECS`, public `/models`): prices and limits refreshed, new models added, curated fields kept; add the models OVH listed since the last hand update.
 - Add Gradium STT (`gradium/default`, batch and streaming; no diarization, price unset) and an explicit `stt_format` on `/stt/model-info` (`openai_compatible` is now true only for `stt_format = "openai"`).
 - Classify provider failures (`credits_exhausted`, `quota`, `rate_limited`, `auth`, …) and return the reason on `/complete` 502/409 bodies.
