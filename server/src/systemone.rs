@@ -68,6 +68,7 @@ fn error(message: &str) -> ProviderError {
         is_rate_limit: false,
         reason: super::FailureReason::InvalidResponse,
         sampling_refused: false,
+        json_mode_refused: None,
     }
 }
 
