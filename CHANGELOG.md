@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 — 2026-12-23
 
+- Add `PROVIZ_API_TOKEN`: when set, every endpoint except `/health` and `/metrics` needs `Authorization: Bearer <token>`. The Python client sends it from the same variable or `api_token=`. `PROVIZ_API_TOKEN_REQUIRED=false` only counts the requests without it (`proviz_unauthenticated_requests_total`), to roll a token out. Unset: open, as before.
+- Remove the permissive CORS headers: any web page open in a browser that could reach the gateway could read it and spend its credits.
 - Add new Mistral models automatically (`PROVIZ_MISTRAL_SYNC_SECS`, `proviz providers sync-mistral`). Models come from Mistral's `/v1/models` and prices from Requesty's mirror of Mistral's list price. An unpriced model waits, curated fields are kept and nothing is removed. Add `mistral-5-flash` and `mistral-5-nano`.
 - `/complete`: when a provider refuses a model's `temperature`/`top_p` (reasoning models whose sampling is fixed, such as Mistral 5), retry that model once without them and stop sending them for it.
 - Run every provider's periodic catalog sync through one server loop, one sync at a time: concurrent startup syncs each reloaded every provider and inserted the same new model twice, losing the whole sync (unique-key violation). Keep the key order of hand-written `models.json` files when a sync rewrites them.

@@ -10,7 +10,7 @@ use proviz_elekto_storage_sqlite::SqliteStorage;
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
-use proviz_server::{batch, build_router, AppState};
+use proviz_server::{auth, batch, build_router, AppState};
 
 #[derive(Parser)]
 #[command(name = "proviz-server", about = "ProvizElekto LLM model router")]
@@ -26,6 +26,16 @@ struct Args {
 
     #[arg(long, env = "PROVIZ_PORT", default_value = "0")]
     port: u16,
+
+    /// Token every caller must send as `Authorization: Bearer <token>`, except on /health and
+    /// /metrics. Unset or blank: the server is open to whoever reaches it.
+    #[arg(long, env = "PROVIZ_API_TOKEN", hide_env_values = true)]
+    api_token: Option<String>,
+
+    /// `false`: requests without the token are only counted
+    /// (`proviz_unauthenticated_requests_total`), to roll a token out.
+    #[arg(long, env = "PROVIZ_API_TOKEN_REQUIRED", default_value = "true", action = clap::ArgAction::Set)]
+    api_token_required: bool,
 
     /// Seconds to accumulate batch requests before flushing to Mistral's Batch API.
     #[arg(long, env = "PROVIZ_BATCH_WINDOW_SECS", default_value = "60")]
@@ -435,7 +445,16 @@ async fn main() {
         http,
     });
 
-    let app = build_router(state);
+    let has_token = args
+        .api_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    match (has_token, args.api_token_required) {
+        (true, true) => info!("API token required"),
+        (true, false) => warn!("API token set but not required: requests without it are only counted"),
+        (false, _) => warn!("PROVIZ_API_TOKEN not set: any client that reaches this port may read prices and spend credits"),
+    }
+    let app = auth::protect(build_router(state), args.api_token, args.api_token_required);
 
     let addr = format!("0.0.0.0:{}", args.port);
     let listener = TcpListener::bind(&addr).await.unwrap();

@@ -10,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.24.10"
+version = "0.25.0"
 edition = "2021"
 authors = ["ProvizElekto Contributors"]
 license = "Apache-2.0"
@@ -30,7 +30,6 @@ tokio = { version = "1", features = ["full"] }
 # HTTP
 axum = { version = "0.8", features = ["json"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
 hyper = { version = "1" }
 
 # HTTP client (CLI + Python client example)

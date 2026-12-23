@@ -271,6 +271,17 @@ except Exception:
 
 `report_success` is non-blocking: the HTTP call to proviz runs in a background daemon thread so the caller receives the LLM result without waiting for the round-trip. `report_rate_limit` and `report_error` remain synchronous because the model must be blocked in proviz before the retry `select()` call.
 
+### Protecting a shared gateway
+
+`/catalog/models` lists every price and `/complete` spends your provider keys. Set
+`PROVIZ_API_TOKEN` on the server and on its callers when anything else can reach it: every
+endpoint except `/health` and `/metrics` then needs `Authorization: Bearer <token>`. The
+Python client reads the same variable (or takes `api_token=`).
+
+To add a token to a running deployment, set it everywhere with
+`PROVIZ_API_TOKEN_REQUIRED=false` on the server, wait until
+`proviz_unauthenticated_requests_total` in `/metrics` stops rising, then remove that variable.
+
 ## License
 
 Apache-2.0

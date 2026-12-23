@@ -549,6 +549,7 @@ class ProvizElekto:
     Docker / remote usage:
         pz = ProvizElekto(host="proviz", port=63130)
         # or: PROVIZ_HOST=proviz PROVIZ_PORT=63130 in environment
+        # PROVIZ_API_TOKEN (or api_token=...) when the server requires one
     """
 
     def __init__(
@@ -560,6 +561,7 @@ class ProvizElekto:
         timeout: float = 5.0,
         startup_timeout: float = 10.0,
         sync_provider_limits: bool = False,
+        api_token: Optional[str] = None,
     ):
         self._proc: Optional[subprocess.Popen] = None
         host = os.environ.get("PROVIZ_HOST", host)
@@ -569,6 +571,8 @@ class ProvizElekto:
         self._base = f"http://{host}:{port}"
         self._timeout = timeout
         self._sync_provider_limits = sync_provider_limits
+        # A spawned server reads the same variable, so both sides agree.
+        self._api_token = (api_token or os.environ.get("PROVIZ_API_TOKEN") or "").strip()
         self._fx_cache: Optional[dict] = None
         self._fx_cache_at: float = 0.0
 
@@ -665,6 +669,8 @@ class ProvizElekto:
         max_retries: int = 2,
     ) -> dict:
         headers = {"Content-Type": "application/json"} if data is not None else {}
+        if self._api_token:
+            headers["Authorization"] = f"Bearer {self._api_token}"
         last_exc: Optional[Exception] = None
         for attempt in range(max_retries + 1):
             req = urllib.request.Request(

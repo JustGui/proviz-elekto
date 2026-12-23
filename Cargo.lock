@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "proviz"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1192,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "proviz-elekto-core"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "chrono",
  "dashmap",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "proviz-elekto-storage-common"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "chrono",
  "proviz-elekto-core",
@@ -1217,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "proviz-elekto-storage-pg"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "chrono",
  "postgres",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "proviz-elekto-storage-sqlite"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "chrono",
  "proviz-elekto-core",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "proviz-server"
-version = "0.24.10"
+version = "0.25.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1259,7 +1259,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tower-http",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1901,7 +1900,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 

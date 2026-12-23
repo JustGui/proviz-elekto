@@ -88,6 +88,7 @@ pub struct Metrics {
     calls: Family,
     failures: Family,
     completes: Family,
+    unauthenticated: Family,
     dropped: AtomicU64,
 }
 
@@ -139,6 +140,11 @@ pub static METRICS: LazyLock<Metrics> = LazyLock::new(|| Metrics {
         "/complete requests by final result as returned to the caller.",
         &["step", "group", "result"],
     ),
+    unauthenticated: Family::new(
+        "proviz_unauthenticated_requests_total",
+        "Requests without the PROVIZ_API_TOKEN, by route and outcome (allowed|refused).",
+        &["route", "outcome"],
+    ),
     dropped: AtomicU64::new(0),
 });
 
@@ -162,12 +168,18 @@ impl Metrics {
             .inc(&[step, group, result.as_str()], &self.dropped);
     }
 
+    pub fn record_unauthenticated(&self, route: &str, refused: bool) {
+        let outcome = if refused { "refused" } else { "allowed" };
+        self.unauthenticated.inc(&[route, outcome], &self.dropped);
+    }
+
     /// Prometheus text exposition format 0.0.4.
     pub fn render(&self) -> String {
         let mut out = String::new();
         self.calls.render(&mut out);
         self.failures.render(&mut out);
         self.completes.render(&mut out);
+        self.unauthenticated.render(&mut out);
         let _ = writeln!(
             out,
             "# HELP proviz_metrics_series_dropped_total Increments not recorded because a family reached its series cap."
@@ -208,6 +220,7 @@ mod tests {
                 &["brand", "model", "step", "group", "reason"],
             ),
             completes: Family::new("t_complete_total", "h", &["step", "group", "result"]),
+            unauthenticated: Family::new("t_unauth_total", "h", &["route", "outcome"]),
             dropped: AtomicU64::new(0),
         };
         let l = CallLabels {
