@@ -22,6 +22,7 @@ use serde_json::json;
 use tracing::debug;
 use uuid::Uuid;
 
+pub mod auth;
 pub mod batch;
 pub mod complete;
 pub mod failure;
@@ -58,7 +59,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/batch/result/{request_id}", get(handle_batch_result))
         .route("/fx/rates", get(handle_fx_rates))
         .with_state(state)
-        .layer(tower_http::cors::CorsLayer::permissive())
 }
 
 /// Prometheus scrape endpoint: provider call/failure counters and `/complete` results.
