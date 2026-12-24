@@ -659,8 +659,8 @@ class ProvizElekto:
     # for every caller until the whole proviz process was restarted by hand. The storage layer now
     # self-heals on its NEXT query (see proviz-elekto server/storage-pg `connected_client()`), but
     # the one request that lands in the split-second before that self-heal still needs to be
-    # retried once to actually benefit from it — otherwise a caller like the detector just drops
-    # that claim-detection cycle on the first failure and moves on, no crash but silent data loss.
+    # retried once to actually benefit from it — otherwise a caller without its own retry drops
+    # that piece of work on the first failure and moves on, no crash but silent data loss.
     # 4xx is a caller mistake (bad payload, bad step name) — retrying it can't help, fail fast.
     _TRANSIENT_RETRY_DELAY_S = 0.3
 

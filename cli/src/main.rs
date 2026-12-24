@@ -465,7 +465,7 @@ enum GroupCmd {
     },
     /// Toggle prompt-cache stickiness for this group (see `Group.sticky_model`). When on, the
     /// selector nudges consecutive calls toward the model that served this group's last call, so
-    /// a large repeated prompt prefix (e.g. the detector's system prompt) stays cache-warm — a
+    /// a large repeated prompt prefix (e.g. a long system prompt) stays cache-warm — a
     /// bounded bonus that still yields to heatroom rotation under load.
     SetSticky {
         #[arg(long)]

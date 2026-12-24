@@ -135,8 +135,8 @@ pub struct Model {
 
 /// A measured, task-specific quality score for one model.
 /// Distinct from `Model.quality_score`, which is a single
-/// hand-curated column shared across every step: a model good at claim extraction isn't
-/// necessarily good at verdict synthesis, so this is keyed by `(model_id, step)` instead.
+/// hand-curated column shared across every step: a model good at extraction isn't
+/// necessarily good at writing summaries, so this is keyed by `(model_id, step)` instead.
 /// `Selector::effective_quality` prefers a row here over the global `Model.quality_score`,
 /// falling back to it when no step-specific measurement exists yet (e.g. every worker step,
 /// until a worker benchmark feeds this table too). Populated exclusively by automated sync
@@ -281,7 +281,7 @@ pub struct Group {
     /// When `true`, the selector gives a small, bounded Pass-2 score bonus to the model that
     /// served this group's most recent selection (in-memory, ~5 min TTL) — as long as that model
     /// still has comfortable fast headroom and isn't rate-limited. Keeps consecutive calls for a
-    /// stable task (e.g. the detector's ~10K-token system prompt) landing on the same provider so
+    /// stable task (e.g. a ~10K-token system prompt) landing on the same provider so
     /// its prompt cache stays warm, **without** pinning: the bonus is too small to keep a drained
     /// or 429'd model winning, so heatroom rotation under load is unaffected. `false` (default) =
     /// today's behaviour exactly. Only meaningful for group-based selection.

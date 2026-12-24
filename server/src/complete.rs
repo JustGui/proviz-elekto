@@ -299,7 +299,7 @@ impl CompleteRequest {
         // accepted and honoured, returning `completion_tokens_details.reasoning_tokens: 0`).
         // Many of their models (e.g. `deepseek/deepseek-v4-flash*`) default reasoning ON, which
         // burns the whole `max_tokens` budget on a hidden trace and returns unparseable content
-        // (rtfc CLAUDE.md "Common Pitfalls" #7) — so disable it unless a candidate explicitly
+        // — so disable it unless a candidate explicitly
         // configures a graded `reasoning_effort_value`.
         if matches!(brand_slug, "openrouter" | "nousportal") && reasoning_effort_value.is_none() {
             obj.insert("reasoning".into(), json!({ "enabled": false }));
@@ -316,7 +316,7 @@ impl CompleteRequest {
         }
         // DeepSeek's first-party API: `deepseek-v4-flash`/`-pro` reason by default.
         // `reasoning_effort: "none"` (from the catalog `reasoning_effort_value`) disables it on
-        // simple prompts but NOT reliably on a large task prompt (rtfc detector benchmark:
+        // simple prompts but NOT reliably on a large task prompt (measured on one:
         // ~24/43 length-capped, empty content). `thinking: {type: "disabled"}` is DeepSeek's hard
         // switch and holds. Sent alongside whatever `reasoning_effort` the catalog set, since the
         // two are independent knobs. Nous Portal / OpenRouter re-hosts of these models use the

@@ -559,7 +559,7 @@ async fn complete_routes_jev_finite_decisions_and_excludes_it_from_chat() {
     selector.reload().unwrap();
     let url = spawn_proviz_server(selector).await;
     let client = reqwest::Client::new();
-    let req = json!({"step":"ricochet_decide","categories":["decision"],"requires_json_mode":true,
+    let req = json!({"step":"choose_next_step","categories":["decision"],"requires_json_mode":true,
         "messages":[{"role":"system","content":"Follow the best citation."},{"role":"user","content":"A synthetic page."}],
         "response_format":{"type":"json_schema","json_schema":{"name":"decision","strict":true,"schema":{
             "type":"object","additionalProperties":false,"properties":{
@@ -693,7 +693,7 @@ async fn jev_group_falls_back_across_native_router_endpoints_on_429() {
     }
     selector.reload().unwrap();
     let url = spawn_proviz_server(selector.clone()).await;
-    let request = json!({"step":"ricochet_decide","group_name":"jev","categories":["decision"],
+    let request = json!({"step":"choose_next_step","group_name":"jev","categories":["decision"],
         "requires_json_mode":true,"messages":[{"role":"user","content":"Synthetic evidence"}],
         "response_format":{"type":"json_schema","json_schema":{"schema":{"type":"object",
             "properties":{"next_step":{"type":"string","enum":["STOP"]}},"required":["next_step"]}}}});

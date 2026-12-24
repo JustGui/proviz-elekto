@@ -12,7 +12,7 @@
 //!   - nothing per-model about data retention. Nous's privacy posture is **account-wide**
 //!     ("Privacy Mode", set in the portal account settings), so this sync stamps every Nous row
 //!     with a single `trains_on_data`/`retains_data` value driven by the `NOUS_PORTAL_PRIVACY_MODE`
-//!     env var: set (`1`/`true`) → `false`/`false` (detector-eligible); unset → `true`/`true`, so
+//!     env var: set (`1`/`true`) → `false`/`false` (eligible for no-training calls); unset → `true`/`true`, so
 //!     the selector's `require_no_training` filter keeps Nous out of privacy-sensitive steps until
 //!     the operator has actually enabled Privacy Mode on the account.
 

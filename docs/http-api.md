@@ -172,7 +172,7 @@ answers and calibration data; it is omitted for chat providers. Unsupported free
 text or tool schemas return 422. Ordinary chat calls cannot select decision models.
 
 ```json
-{ "step": "ricochet_decide", "categories": ["decision"], "requires_json_mode": true,
+{ "step": "choose_next_step", "categories": ["decision"], "requires_json_mode": true,
   "messages": [{"role":"system","content":"Choose whether to follow the cited report."},
                {"role":"user","content":"The article cites an official report."}],
   "response_format": {"type":"json_schema","json_schema":{"name":"next_step", "strict":true,
