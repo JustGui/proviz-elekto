@@ -1625,3 +1625,72 @@ async fn provider_timeout_is_charged_at_estimated_input_cost() {
     assert!((est - 0.001).abs() < 1e-9, "estimate was {est}");
     assert_eq!(rows[0]["cost_usd"].as_f64().unwrap(), est);
 }
+
+/// A provider that refuses JSON mode the way `code` says, and records whether each call had it.
+async fn spawn_json_mode_refuser(error: Value) -> (String, Arc<std::sync::Mutex<Vec<bool>>>) {
+    let calls: Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+    let seen = calls.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let had = body["response_format"]["type"] == "json_object";
+            seen.lock().unwrap().push(had);
+            let error = error.clone();
+            async move {
+                if had {
+                    (reqwest::StatusCode::BAD_REQUEST, Json(json!({ "error": error })))
+                } else {
+                    (
+                        reqwest::StatusCode::OK,
+                        Json(json!({ "choices": [{ "message": { "content": "{\"ok\":true}" }, "finish_reason": "stop" }],
+                                     "usage": { "prompt_tokens": 5, "completion_tokens": 5 } })),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/v1"), calls)
+}
+
+async fn two_json_calls(error: Value, env: &str) -> Vec<bool> {
+    std::env::set_var(env, "test-key");
+    let (base_url, calls) = spawn_json_mode_refuser(error).await;
+    let selector = seed_catalog(base_url);
+    with_api_key(&selector, env);
+    let server_url = spawn_proviz_server(selector).await;
+    for _ in 0..2 {
+        let resp = reqwest::Client::new()
+            .post(format!("{server_url}/complete"))
+            .json(&json!({ "step": "chat", "requires_json_mode": true,
+                           "messages": [{ "role": "user", "content": "Return JSON" }] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["text"], "{\"ok\":true}");
+    }
+    let seen = calls.lock().unwrap().clone();
+    seen
+}
+
+#[tokio::test]
+async fn a_model_refusing_json_mode_answers_without_it_and_is_remembered() {
+    let error = json!({ "message": "response_format json_object is not supported by this model" });
+    assert_eq!(
+        two_json_calls(error, "PROVIZ_TEST_JSON_UNSUPPORTED").await,
+        [true, false, false]
+    );
+}
+
+#[tokio::test]
+async fn one_invalid_json_answer_is_retried_without_giving_up_json_mode() {
+    let error = json!({ "message": "Failed to generate JSON", "code": "json_validate_failed" });
+    assert_eq!(
+        two_json_calls(error, "PROVIZ_TEST_JSON_VALIDATE").await,
+        [true, false, true, false]
+    );
+}

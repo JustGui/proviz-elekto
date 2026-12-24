@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::failure::{self, FailureReason};
+use crate::failure::{self, FailureReason, JsonModeRefusal};
 use crate::metrics::{CallLabels, CompleteResult, METRICS};
 use crate::{apply_report, select_with_wait, AppState};
 
@@ -98,7 +98,8 @@ pub struct CompleteRequest {
     pub temperature: Option<f32>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
-    /// Pass-through to the provider, e.g. `{"type":"json_object"}`.
+    /// Pass-through to the provider, e.g. a strict `json_schema`. Absent with
+    /// `requires_json_mode`: `{"type":"json_object"}` is sent (see `wants_json_object`).
     #[serde(default)]
     pub response_format: Option<Value>,
     /// Ignored. The exact `reasoning_effort` literal to send (if any) is determined server-side
@@ -233,6 +234,19 @@ impl CompleteRequest {
         }
     }
 
+    /// JSON mode is required and the caller gave no format of its own: ask the provider for a JSON
+    /// object. Not with tools (several providers refuse both together), nor when no message says
+    /// "JSON" (OpenAI-compatible APIs refuse JSON mode then, or answer with endless whitespace).
+    fn wants_json_object(&self) -> bool {
+        self.requires_json_mode
+            && self.response_format.is_none()
+            && self.tools.is_none()
+            && self
+                .messages
+                .iter()
+                .any(|m| m.content.to_ascii_lowercase().contains("json"))
+    }
+
     fn payload(
         &self,
         model_slug: &str,
@@ -274,6 +288,8 @@ impl CompleteRequest {
         }
         if let Some(ref rf) = self.response_format {
             obj.insert("response_format".into(), rf.clone());
+        } else if self.wants_json_object() {
+            obj.insert("response_format".into(), json!({ "type": "json_object" }));
         }
         if let Some(re) = reasoning_effort_value {
             obj.insert("reasoning_effort".into(), json!(re));
@@ -551,6 +567,11 @@ async fn run_complete_inner(
         if refuses_sampling(candidate.model_id) {
             strip_sampling(&mut payload);
         }
+        // Only the format added here is ever dropped, never one the caller asked for.
+        let json_object_added = !native_decision && req.wants_json_object();
+        if json_object_added && refuses_json_mode(candidate.model_id) {
+            strip_json_mode(&mut payload);
+        }
         let mut result = call_provider(
             &state.http,
             &url,
@@ -567,6 +588,30 @@ async fn run_complete_inner(
             debug!(
                 model = %candidate.model_slug,
                 "complete: provider fixes sampling for this model, retrying without it"
+            );
+            result = call_provider(
+                &state.http,
+                &url,
+                &api_key,
+                &payload,
+                timeout,
+                &candidate.brand_slug,
+            )
+            .await;
+        }
+        let refusal = result.as_ref().err().and_then(|e| e.json_mode_refused);
+        if let Some(refusal) =
+            refusal.filter(|_| json_object_added && strip_json_mode(&mut payload))
+        {
+            if refusal == JsonModeRefusal::Unsupported {
+                if let Ok(mut set) = JSON_MODE_REFUSED.lock() {
+                    set.insert(candidate.model_id);
+                }
+            }
+            debug!(
+                model = %candidate.model_slug,
+                ?refusal,
+                "complete: provider refused JSON mode, retrying without it"
             );
             result = call_provider(
                 &state.http,
@@ -870,6 +915,8 @@ struct ProviderError {
     reason: FailureReason,
     /// The provider refused this model's temperature/top_p (see `failure::refuses_sampling`).
     sampling_refused: bool,
+    /// The provider refused JSON mode (see `failure::refuses_json_mode`).
+    json_mode_refused: Option<JsonModeRefusal>,
 }
 
 /// Models whose provider refused temperature/top_p, learned at run time so new models need no
@@ -879,6 +926,23 @@ static SAMPLING_REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::
 
 fn refuses_sampling(model_id: Uuid) -> bool {
     SAMPLING_REFUSED.lock().is_ok_and(|s| s.contains(&model_id))
+}
+
+/// Models whose provider refused `response_format: json_object`, learned the same way.
+static JSON_MODE_REFUSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<Uuid>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn refuses_json_mode(model_id: Uuid) -> bool {
+    JSON_MODE_REFUSED
+        .lock()
+        .is_ok_and(|s| s.contains(&model_id))
+}
+
+/// Drops `response_format`; true when there was one.
+fn strip_json_mode(payload: &mut Value) -> bool {
+    payload
+        .as_object_mut()
+        .is_some_and(|o| o.remove("response_format").is_some())
 }
 
 /// Drops temperature and top_p; true when there was something to drop.
@@ -922,6 +986,7 @@ async fn call_provider(
             message: format!("{brand_slug} request failed ({reason})"),
             reason,
             sampling_refused: false,
+            json_mode_refused: None,
         }
     })?;
 
@@ -967,6 +1032,7 @@ async fn call_provider(
             message: failure::describe_http(brand_slug, status.as_u16(), reason, code.as_deref()),
             reason,
             sampling_refused: failure::refuses_sampling(status.as_u16(), &body),
+            json_mode_refused: failure::refuses_json_mode(status.as_u16(), &body),
         });
     }
 
@@ -977,6 +1043,7 @@ async fn call_provider(
         message: format!("{brand_slug} invalid JSON response: {}", e.without_url()),
         reason: FailureReason::InvalidResponse,
         sampling_refused: false,
+        json_mode_refused: None,
     })?;
 
     if proviz_elekto_core::decision_models::uses_systemone(
@@ -1200,6 +1267,30 @@ mod payload_tests {
             timeout_secs: None,
             request_id: None,
         }
+    }
+
+    /// `requires_json_mode` alone asks the provider for a JSON object; a caller's own format, tools
+    /// or a conversation that never says "JSON" leave the request as it was.
+    #[test]
+    fn json_mode_without_a_format_asks_for_a_json_object() {
+        let mut req = base_request();
+        req.requires_json_mode = true;
+        assert!(req
+            .payload("m", "groq", None)
+            .get("response_format")
+            .is_none());
+        req.messages[0].content = "Return only JSON: {\"verdict\": \"...\"}".into();
+        let sent = |r: &CompleteRequest| r.payload("m", "groq", None)["response_format"].clone();
+        assert_eq!(sent(&req), json!({ "type": "json_object" }));
+        req.tools = Some(vec![]);
+        assert_eq!(sent(&req), Value::Null);
+        req.tools = None;
+        let schema = json!({ "type": "json_schema", "json_schema": { "name": "v" } });
+        req.response_format = Some(schema.clone());
+        assert_eq!(sent(&req), schema);
+        req.response_format = None;
+        req.requires_json_mode = false;
+        assert_eq!(sent(&req), Value::Null);
     }
 
     #[test]

@@ -154,6 +154,29 @@ pub fn refuses_sampling(status: u16, body: &str) -> bool {
         .any(|p| lower.contains(p))
 }
 
+/// How a provider refused JSON mode (`response_format`). Both are retried once without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonModeRefusal {
+    /// The model does not take the parameter: no later call to it should send it.
+    Unsupported,
+    /// The model takes it but this answer was not valid JSON (Groq `json_validate_failed`).
+    ThisAnswer,
+}
+
+pub fn refuses_json_mode(status: u16, body: &str) -> Option<JsonModeRefusal> {
+    if !matches!(status, 400 | 422) {
+        return None;
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("json_validate_failed") {
+        return Some(JsonModeRefusal::ThisAnswer);
+    }
+    ["response_format", "json_object", "json mode", "json_mode"]
+        .iter()
+        .any(|p| lower.contains(p))
+        .then_some(JsonModeRefusal::Unsupported)
+}
+
 /// A short provider error code from a JSON error body, safe to surface: OpenAI-style
 /// `error.code` / `error.type`, Cloudflare-style `errors[0].code`, or a top-level `code`.
 /// Only plain tokens (`[A-Za-z0-9_.-]`, at most 48 chars) or integers qualify, so free text
@@ -312,5 +335,20 @@ mod tests {
             r#"{"message":"seed: Extra inputs are not permitted"}"#
         ));
         assert!(!super::refuses_sampling(429, mistral));
+    }
+
+    #[test]
+    fn a_refused_json_mode_is_told_from_one_bad_answer() {
+        use super::{refuses_json_mode, JsonModeRefusal::*};
+        let unsupported = r#"{"error":{"message":"'response_format' of type 'json_object' is not supported with this model"}}"#;
+        assert_eq!(refuses_json_mode(400, unsupported), Some(Unsupported));
+        let groq =
+            r#"{"error":{"message":"Failed to generate JSON.","code":"json_validate_failed"}}"#;
+        assert_eq!(refuses_json_mode(400, groq), Some(ThisAnswer));
+        assert_eq!(
+            refuses_json_mode(400, r#"{"error":"context length exceeded"}"#),
+            None
+        );
+        assert_eq!(refuses_json_mode(429, unsupported), None);
     }
 }
