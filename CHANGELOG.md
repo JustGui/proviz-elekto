@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 — 2026-12-24
 
 - `/complete`: `requires_json_mode` without a `response_format` now sends `{"type":"json_object"}` to the provider; it only filtered the models before. Not sent with tools, nor when no message mentions JSON. A model that refuses it is retried once without it and remembered; an answer the provider rejects as invalid JSON (Groq `json_validate_failed`) is retried without it for that call only.
 
