@@ -191,7 +191,7 @@ pub(super) fn parse(body: &Value, payload: &Value) -> Result<ParsedCompletion, P
 mod tests {
     use super::*;
     fn request() -> CompleteRequest {
-        serde_json::from_value(json!({"step":"ricochet_decide","categories":["decision"],
+        serde_json::from_value(json!({"step":"choose_next_step","categories":["decision"],
             "messages":[{"role":"system","content":"Select the next citation."},{"role":"user","content":"article"}],
             "response_format":{"type":"json_schema","json_schema":{"schema":{"type":"object","properties":{
                 "next_step":{"type":"string","enum":["OPEN:4","SEARCH","STOP"]},"enough_evidence":{"type":"boolean"}

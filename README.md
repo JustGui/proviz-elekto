@@ -70,7 +70,7 @@ The batch path pools requests from all workers into a single Mistral job — the
 
 ## Selecting for speed
 
-Enable ceilings on RTFC's latency-sensitive groups after benchmarking their models:
+Enable ceilings on latency-sensitive groups after benchmarking their models:
 
 ```bash
 proviz group set-latency --slug worker --max-latency-ratio 2 --max-latency-ms 5000
@@ -328,7 +328,7 @@ No schema migration is required. Python callers can use:
 
 ```python
 result = pz.complete(
-    "ricochet_decide", [{"role": "user", "content": "Compare the supplied facts."}],
+    "compare_facts", [{"role": "user", "content": "Compare the supplied facts."}],
     group_name="jev", categories=["decision"], require_no_training=True,
     response_format={"type": "json_schema", "json_schema": {
         "name": "decision", "strict": True, "schema": {
@@ -343,10 +343,9 @@ confidence = result.decision_probabilities["decision"]["confidence"]
 
 Jev is available through `POST /complete` with `categories: ["decision"]` and a
 `response_format` JSON schema containing a flat object of required enum and boolean
-properties. Set `TYPESAFE_API_KEY` in the server's deployment environment. RTFC's
-Compose files forward this key to `proviz`; its Kubernetes renderer builds the
-`env-proviz` Secret from that configuration. Keep the real key in the deployment's
-`.env`, never in committed configuration or on RTFC workers. Jev does not generate free text,
+properties. Set `TYPESAFE_API_KEY` in the server's deployment environment. Keep
+the real key on the gateway only, never in committed configuration or in the services
+that call it. Jev does not generate free text,
 queries, summaries or tool calls; it is excluded from ordinary chat selection.
 The gateway translates finite properties into native TypeSafe Choice/Noul questions
 and returns JSON in `text`, plus native `decision_probabilities`. Boolean decisions
@@ -354,10 +353,9 @@ use a 0.5 threshold. Choice properties support at most 255 scalar alternatives.
 
 On an existing deployment, seed the new provider with `proviz seed --dir ./providers`
 against the intended catalog, then reload it with `proviz reload` (or restart the server).
-RTFC defaults Ricochet navigation to the `jev` group with the explicit
-`decision` category on the `ricochet_decide` step. Populate the group with
-native Jev models: Cloudflare `typesafe/jev`, TypeSafe `jev-latest`, OrcaRouter
-`typesafe/jev-1.13` and OpenRouter `typesafe/jev-1.13`. Use a `jev` group to keep
+Callers ask for a decision with the explicit `decision` category. Create a `jev`
+group and populate it with native Jev models: Cloudflare `typesafe/jev`, TypeSafe `jev-latest`, OrcaRouter
+`typesafe/jev-1.13` and OpenRouter `typesafe/jev-1.13`. Passing `group_name: "jev"` keeps
 selection inside that pool; normal quota-headroom scoring and 429 cooldown/fallback
 apply per provider/account. Configure account-specific RPM/RPS limits in the
 catalog. Missing API keys are skipped. This does not guarantee independent
@@ -368,10 +366,9 @@ Cloudflare uses `/ai/run` with the native payload wrapped in `input`.
 The gateway preserves the native decision schema and probabilities on all four
 routes. Catalog loads and syncs classify these as `decision`, excluding them from
 ordinary chat. Requesty's Jev catalog entry is not enabled for this pool because
-its native decision endpoint has not been verified. RTFC supplies an idempotent
-`tools/seed_proviz_group_jev.sh` for its PostgreSQL deployment. In Ricochet, Jev selects observed page/link IDs and
-whether to search again or stop. Query generation and the final verdict/summary
-remain separate text-generating calls; navigation confidence is not verdict confidence.
+its native decision endpoint has not been verified. Jev only
+picks among the choices it is given: any text (queries, summaries) needs a separate
+call to a text-generating model, and a decision's confidence says nothing about that text.
 Verify the adapter with `cargo test -p proviz-server`; its HTTP regression uses a
 synthetic TypeSafe endpoint and checks routing, usage and ordinary-chat isolation.
 See [the TypeSafe API](https://docs.typesafe.ai/api) and
